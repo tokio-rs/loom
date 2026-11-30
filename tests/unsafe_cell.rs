@@ -333,3 +333,145 @@ fn unsafe_cell_access_after_sync() {
         }
     });
 }
+
+// A release performed while a mutable access is still open must not make that
+// access look finished to the thread that acquires it (#431).
+#[test]
+#[should_panic(expected = "Causality violation")]
+fn unsafe_cell_release_inside_with_mut() {
+    loom::model(|| {
+        let s1 = Arc::new((AtomicUsize::new(0), UnsafeCell::new(0)));
+        let s2 = s1.clone();
+
+        let th = thread::spawn(move || {
+            s1.1.with_mut(|ptr| {
+                unsafe { *ptr = 1 };
+                s1.0.store(1, Release);
+                unsafe { *ptr = 2 };
+            });
+        });
+
+        if 1 == s2.0.load(Acquire) {
+            s2.1.with(|ptr| unsafe { *ptr });
+        }
+
+        th.join().unwrap();
+    });
+}
+
+// Same as above, for an immutable access that is still open.
+#[test]
+#[should_panic(expected = "Causality violation")]
+fn unsafe_cell_release_inside_with() {
+    loom::model(|| {
+        let s1 = Arc::new((AtomicUsize::new(0), UnsafeCell::new(0)));
+        let s2 = s1.clone();
+
+        let th = thread::spawn(move || {
+            s1.1.with(|ptr| {
+                s1.0.store(1, Release);
+                let _ = unsafe { *ptr };
+            });
+        });
+
+        if 1 == s2.0.load(Acquire) {
+            s2.1.with_mut(|ptr| unsafe { *ptr = 1 });
+        }
+
+        th.join().unwrap();
+    });
+}
+
+// Same as above, for a `MutPtr` that is still alive.
+#[test]
+#[should_panic(expected = "Causality violation")]
+fn unsafe_cell_release_while_mut_ptr_alive() {
+    loom::model(|| {
+        let s1 = Arc::new((AtomicUsize::new(0), UnsafeCell::new(0)));
+        let s2 = s1.clone();
+
+        let th = thread::spawn(move || {
+            let ptr = s1.1.get_mut();
+            unsafe { *ptr.deref() = 1 };
+            s1.0.store(1, Release);
+            unsafe { *ptr.deref() = 2 };
+            drop(ptr);
+        });
+
+        if 1 == s2.0.load(Acquire) {
+            let ptr = s2.1.get();
+            let _ = unsafe { *ptr.deref() };
+        }
+
+        th.join().unwrap();
+    });
+}
+
+// Same as above, for a `ConstPtr` that is still alive.
+#[test]
+#[should_panic(expected = "Causality violation")]
+fn unsafe_cell_release_while_const_ptr_alive() {
+    loom::model(|| {
+        let s1 = Arc::new((AtomicUsize::new(0), UnsafeCell::new(0)));
+        let s2 = s1.clone();
+
+        let th = thread::spawn(move || {
+            let ptr = s1.1.get();
+            s1.0.store(1, Release);
+            let _ = unsafe { *ptr.deref() };
+            drop(ptr);
+        });
+
+        if 1 == s2.0.load(Acquire) {
+            let ptr = s2.1.get_mut();
+            unsafe { *ptr.deref() = 1 };
+        }
+
+        th.join().unwrap();
+    });
+}
+
+// The cell is accessed until the closure returns, so releasing as the last
+// statement inside it is still a release from within the access.
+#[test]
+#[should_panic(expected = "Causality violation")]
+fn unsafe_cell_release_last_inside_with_mut() {
+    loom::model(|| {
+        let s1 = Arc::new((AtomicUsize::new(0), UnsafeCell::new(0)));
+        let s2 = s1.clone();
+
+        let th = thread::spawn(move || {
+            s1.1.with_mut(|ptr| {
+                unsafe { *ptr = 1 };
+                s1.0.store(1, Release);
+            });
+        });
+
+        if 1 == s2.0.load(Acquire) {
+            s2.1.with(|ptr| unsafe { *ptr });
+        }
+
+        th.join().unwrap();
+    });
+}
+
+// Releasing after the access has ended is fine.
+#[test]
+fn unsafe_cell_release_after_with_mut() {
+    loom::model(|| {
+        let s1 = Arc::new((AtomicUsize::new(0), UnsafeCell::new(0)));
+        let s2 = s1.clone();
+
+        let th = thread::spawn(move || {
+            s1.1.with_mut(|ptr| unsafe { *ptr = 1 });
+            s1.0.store(1, Release);
+        });
+
+        if 1 == s2.0.load(Acquire) {
+            s2.1.with(|ptr| assert_eq!(1, unsafe { *ptr }));
+            s2.1.with_mut(|ptr| unsafe { *ptr = 2 });
+        }
+
+        th.join().unwrap();
+    });
+}
