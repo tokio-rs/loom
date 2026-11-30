@@ -139,3 +139,108 @@ fn update_atomic() {
         assert_eq!(2, a1.load(Relaxed));
     });
 }
+
+// An `unsync_load` performed after a release is not ordered before accesses
+// made by a thread that acquired that release.
+#[test]
+#[should_panic(expected = "Causality violation")]
+fn invalid_unsync_load_after_release() {
+    loom::model(|| {
+        let flag = Arc::new(AtomicUsize::new(0));
+        let a = Arc::new(AtomicUsize::new(0));
+        let flag2 = flag.clone();
+        let a2 = a.clone();
+
+        let thread = thread::spawn(move || {
+            flag2.store(1, Release);
+            unsafe { a2.unsync_load() };
+        });
+
+        if 1 == flag.load(Acquire) {
+            a.store(1, Relaxed);
+        }
+
+        thread.join().unwrap();
+    });
+}
+
+// Same as above, with the release done by a fence.
+#[test]
+#[should_panic(expected = "Causality violation")]
+fn invalid_unsync_load_after_release_fence() {
+    loom::model(|| {
+        let flag = Arc::new(AtomicUsize::new(0));
+        let a = Arc::new(AtomicUsize::new(0));
+        let flag2 = flag.clone();
+        let a2 = a.clone();
+
+        let thread = thread::spawn(move || {
+            loom::sync::atomic::fence(Release);
+            unsafe { a2.unsync_load() };
+            flag2.store(1, Relaxed);
+        });
+
+        if 1 == flag.load(Relaxed) {
+            loom::sync::atomic::fence(Acquire);
+            a.store(1, Relaxed);
+        }
+
+        thread.join().unwrap();
+    });
+}
+
+// Creating an atomic after a release does not order its initialization before
+// accesses made by a thread that acquired that release.
+#[test]
+#[should_panic(expected = "Causality violation")]
+fn invalid_atomic_new_after_release() {
+    loom::model(|| {
+        let flag = Arc::new(AtomicUsize::new(0));
+        let ptr = Arc::new(loom::sync::atomic::AtomicPtr::new(std::ptr::null_mut::<
+            AtomicUsize,
+        >()));
+        let flag2 = flag.clone();
+        let ptr2 = ptr.clone();
+
+        let thread = thread::spawn(move || {
+            flag2.store(1, Release);
+            let a = Box::into_raw(Box::new(AtomicUsize::new(0)));
+            ptr2.store(a, Relaxed);
+        });
+
+        if 1 == flag.load(Acquire) {
+            let a = ptr.load(Relaxed);
+            if !a.is_null() {
+                unsafe { (*a).load(Relaxed) };
+            }
+        }
+
+        thread.join().unwrap();
+
+        let a = ptr.load(Relaxed);
+        drop(unsafe { Box::from_raw(a) });
+    });
+}
+
+// An `unsync_load` performed before a release is ordered before accesses made
+// by a thread that acquired that release.
+#[test]
+fn unsync_load_before_release() {
+    loom::model(|| {
+        let flag = Arc::new(AtomicUsize::new(0));
+        let a = Arc::new(AtomicUsize::new(0));
+        let flag2 = flag.clone();
+        let a2 = a.clone();
+
+        let thread = thread::spawn(move || {
+            assert_eq!(0, unsafe { a2.unsync_load() });
+            flag2.store(1, Release);
+        });
+
+        if 1 == flag.load(Acquire) {
+            a.store(1, Relaxed);
+        }
+
+        thread.join().unwrap();
+    });
+}

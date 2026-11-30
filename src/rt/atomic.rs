@@ -210,7 +210,9 @@ fn fence_seqcst(execution: &mut Execution) {
 impl<T: Numeric> Atomic<T> {
     /// Create a new, atomic cell initialized with the provided value
     pub(crate) fn new(value: T, location: Location) -> Atomic<T> {
-        rt::execution(|execution| {
+        // Tick the clock for the same reason as in `unsync_load`: the
+        // initialization must not share the version of an earlier release.
+        rt::synchronize(|execution| {
             let state = State::new(&mut execution.threads, value.into_u64(), location);
             let state = execution.objects.insert(state);
 
@@ -250,7 +252,11 @@ impl<T: Numeric> Atomic<T> {
 
     /// Loads a value from the atomic cell without performing synchronization
     pub(crate) fn unsync_load(&self, location: Location) -> T {
-        rt::execution(|execution| {
+        // `synchronize` is used only for its clock tick: it gives the load its
+        // own version. Without it, a load right after a release shares the
+        // version that release published, and a thread that acquired the
+        // release would look like it happens-after the load.
+        rt::synchronize(|execution| {
             let state = self.state.get_mut(&mut execution.objects);
 
             state
