@@ -153,7 +153,12 @@ impl State {
 
 impl Drop for Reading {
     fn drop(&mut self) {
-        rt::execution(|execution| {
+        // `synchronize` is used only for its clock tick: it gives the end of the
+        // access its own version. Without it, the end of the access shares the
+        // version of a release performed while the access was still open, and a
+        // thread that acquired that release would look like it happens-after
+        // the end of the access (#431).
+        rt::synchronize(|execution| {
             let state = self.state.get_mut(&mut execution.objects);
 
             assert!(state.is_reading > 0);
@@ -172,7 +177,8 @@ impl Drop for Reading {
 
 impl Drop for Writing {
     fn drop(&mut self) {
-        rt::execution(|execution| {
+        // See `Reading::drop`.
+        rt::synchronize(|execution| {
             let state = self.state.get_mut(&mut execution.objects);
 
             assert!(state.is_writing);
