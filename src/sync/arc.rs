@@ -174,9 +174,11 @@ impl<T: ?Sized> Arc<T> {
 
     /// Consumes the `Arc`, returning the wrapped pointer.
     pub fn into_raw(this: Self) -> *const T {
-        let ptr = Self::as_ptr(&this);
-        mem::forget(this);
-        ptr
+        let this = mem::ManuallyDrop::new(this);
+        // `from_raw` clones `obj` again from the execution, so drop this
+        // clone now. Only `value` stays behind the raw pointer.
+        drop(unsafe { ptr::read(&this.obj) });
+        Self::as_ptr(&this)
     }
 
     /// Provides a raw pointer to the data.
@@ -278,5 +280,20 @@ impl<T: ?Sized> AsRef<T> for Arc<T> {
 impl<T: ?Sized> Borrow<T> for Arc<T> {
     fn borrow(&self) -> &T {
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Arc;
+
+    #[test]
+    fn into_raw_and_from_raw_keep_the_obj_count() {
+        crate::model(|| {
+            let arc = Arc::new(1);
+            let before = std::sync::Arc::strong_count(&arc.obj);
+            let arc = unsafe { Arc::from_raw(Arc::into_raw(arc)) };
+            assert_eq!(std::sync::Arc::strong_count(&arc.obj), before);
+        });
     }
 }
