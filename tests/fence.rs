@@ -1,7 +1,7 @@
 #![deny(warnings, rust_2018_idioms)]
 
 use loom::cell::UnsafeCell;
-use loom::sync::atomic::{fence, AtomicBool};
+use loom::sync::atomic::{fence, AtomicBool, AtomicUsize};
 use loom::thread;
 
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release, SeqCst};
@@ -97,6 +97,62 @@ fn sb_fences() {
         if !a.join().unwrap() {
             assert!(b);
         }
+    });
+}
+
+// The reader's SeqCst fence can come before the writer's in the SeqCst order.
+// Then the fences don't synchronize, and the reader can see `flag` without
+// `data`. https://github.com/tokio-rs/loom/issues/437
+#[test]
+#[should_panic]
+fn fence_seqcst_reader_first() {
+    loom::model(|| {
+        let data = Arc::new(AtomicUsize::new(0));
+        let flag = Arc::new(AtomicBool::new(false));
+
+        let writer = {
+            let (data, flag) = (data.clone(), flag.clone());
+            thread::spawn(move || {
+                data.store(1, Relaxed);
+                fence(SeqCst);
+                flag.store(true, Relaxed);
+            })
+        };
+
+        let reader = thread::spawn(move || {
+            fence(SeqCst);
+            if flag.load(Relaxed) {
+                assert_eq!(1, data.load(Relaxed));
+            }
+        });
+
+        writer.join().unwrap();
+        reader.join().unwrap();
+    });
+}
+
+// Same as above, but with the reader's fence after its load of `flag`, which
+// makes it an acquire fence for that load.
+#[test]
+fn fence_seqcst_after_load() {
+    loom::model(|| {
+        let data = Arc::new(AtomicUsize::new(0));
+        let flag = Arc::new(AtomicBool::new(false));
+
+        let th = {
+            let (data, flag) = (data.clone(), flag.clone());
+            thread::spawn(move || {
+                data.store(1, Relaxed);
+                fence(SeqCst);
+                flag.store(true, Relaxed);
+            })
+        };
+
+        if flag.load(Relaxed) {
+            fence(SeqCst);
+            assert_eq!(1, data.load(Relaxed));
+        }
+        th.join().unwrap();
     });
 }
 

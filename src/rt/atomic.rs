@@ -163,7 +163,19 @@ struct Store {
 struct FirstSeen([u16; MAX_THREADS]);
 
 /// Implements atomic fence behavior
-pub(crate) fn fence(ordering: Ordering) {
+pub(crate) fn fence(ordering: Ordering, location: Location) {
+    if ordering == Ordering::SeqCst {
+        // Where a SeqCst fence falls relative to the SeqCst fences of other
+        // threads matters, so make it a branch point that depends on them.
+        let obj = rt::execution(|execution| {
+            let objects = &mut execution.objects;
+            *execution
+                .seq_cst_fence
+                .get_or_insert_with(|| objects.insert(rt::fence::State::default()))
+        });
+        obj.branch_opaque(location);
+    }
+
     rt::synchronize(|execution| match ordering {
         Ordering::Acquire => fence_acq(execution),
         Ordering::Release => fence_rel(execution),
