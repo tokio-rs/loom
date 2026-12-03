@@ -140,6 +140,9 @@ objects! {
 
     // Tracks access to a memory cell
     Cell(rt::cell::State),
+
+    // Orders the SeqCst fences of an execution.
+    Fence(rt::fence::State),
 }
 
 impl<T> Store<T> {
@@ -217,6 +220,7 @@ impl Store {
             Entry::Notify(entry) => entry.last_dependent_access(),
             Entry::RwLock(entry) => entry.last_dependent_access(),
             Entry::Channel(entry) => entry.last_dependent_access(operation.action.into()),
+            Entry::Fence(entry) => entry.last_dependent_access(),
             obj => panic!(
                 "object is not branchable {:?}; ref = {:?}",
                 obj, operation.obj
@@ -242,6 +246,7 @@ impl Store {
             Entry::Channel(entry) => {
                 entry.set_last_access(operation.action.into(), path_id, dpor_vv)
             }
+            Entry::Fence(entry) => entry.set_last_access(path_id, dpor_vv),
             _ => panic!("object is not branchable"),
         }
     }

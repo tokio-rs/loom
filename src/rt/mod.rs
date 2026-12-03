@@ -23,6 +23,8 @@ pub(crate) use self::condvar::Condvar;
 mod execution;
 pub(crate) use self::execution::Execution;
 
+mod fence;
+
 mod notify;
 pub(crate) use self::notify::Notify;
 

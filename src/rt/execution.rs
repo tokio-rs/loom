@@ -1,5 +1,5 @@
 use crate::rt::alloc::Allocation;
-use crate::rt::{lazy_static, object, thread, Path};
+use crate::rt::{fence, lazy_static, object, thread, Path};
 
 use std::collections::HashMap;
 use std::fmt;
@@ -19,6 +19,10 @@ pub(crate) struct Execution {
 
     /// All loom aware objects part of this execution run.
     pub(super) objects: object::Store,
+
+    /// Object that every SeqCst fence branches on. Created by the first
+    /// SeqCst fence of the execution.
+    pub(super) seq_cst_fence: Option<object::Ref<fence::State>>,
 
     /// Maps raw allocations to LeakTrack objects
     pub(super) raw_allocations: HashMap<usize, Allocation>,
@@ -63,6 +67,7 @@ impl Execution {
             threads,
             lazy_statics: lazy_static::Set::new(),
             objects: object::Store::with_capacity(max_branches),
+            seq_cst_fence: None,
             raw_allocations: HashMap::new(),
             arc_objs: HashMap::new(),
             max_threads,
@@ -121,6 +126,7 @@ impl Execution {
             path,
             threads,
             objects,
+            seq_cst_fence: None,
             lazy_statics,
             raw_allocations,
             arc_objs,
