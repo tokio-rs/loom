@@ -110,7 +110,7 @@ fn thread_stack_size() {
     loom::model(|| {
         let body = || {
             // Allocate a large array on the stack.
-            std::hint::black_box(&mut [0usize; STACK_SIZE]);
+            std::hint::black_box(&mut [0u8; STACK_SIZE]);
         };
         thread::Builder::new()
             .stack_size(

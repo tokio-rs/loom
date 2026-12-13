@@ -6,6 +6,7 @@ use generator::{self, Generator, Gn};
 use scoped_tls::scoped_thread_local;
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::mem;
 
 pub(crate) struct Scheduler {
     max_threads: usize,
@@ -148,7 +149,9 @@ fn spawn_thread(f: Box<dyn FnOnce()>, stack_size: Option<usize>) -> Thread {
         generator::done!();
     };
     let mut g = match stack_size {
-        Some(stack_size) => Gn::new_opt(stack_size, body),
+        // `Gn::new_opt` takes the stack size in `usize` words, while
+        // `thread::Builder::stack_size` is documented in bytes.
+        Some(stack_size) => Gn::new_opt(stack_size.div_ceil(mem::size_of::<usize>()), body),
         None => Gn::new(body),
     };
     g.resume();
