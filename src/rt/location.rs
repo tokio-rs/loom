@@ -86,7 +86,7 @@ impl PanicBuilder {
         self
     }
 
-    pub(super) fn fire(&self) {
+    pub(super) fn fire(&self) -> ! {
         let mut msg = self.msg.clone();
 
         let width = self

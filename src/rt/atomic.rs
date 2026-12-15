@@ -78,6 +78,9 @@ pub(super) struct State {
     /// Where the atomic was created
     created_location: Location,
 
+    /// The thread that created the atomic
+    created_by: usize,
+
     /// Transitive closure of all atomic loads from the cell.
     loaded_at: VersionVec,
 
@@ -105,6 +108,10 @@ pub(super) struct State {
 
     /// Location for the *last* time a thread `with_mut` from the cell.
     unsync_mut_locations: LocationSet,
+
+    /// `true` once `with_mut` has been called. Until then, the only
+    /// unsynchronized mutable access is the creation of the cell.
+    with_mut_called: bool,
 
     /// `true` when in a `with_mut` closure. If this is set, there can be no
     /// access to the cell.
@@ -346,6 +353,7 @@ impl<T: Numeric> Atomic<T> {
                 .track(location, &execution.threads);
             // Verify the mutation may happen
             state.track_unsync_mut(&execution.threads);
+            state.with_mut_called = true;
             state.is_mutating = true;
 
             trace!(state = ?self.state, "Atomic::with_mut");
@@ -401,6 +409,7 @@ impl State {
     fn new(threads: &mut thread::Set, value: u64, location: Location) -> State {
         let mut state = State {
             created_location: location,
+            created_by: threads.active_id().as_usize(),
             loaded_at: VersionVec::new(),
             loaded_locations: LocationSet::new(),
             unsync_loaded_at: VersionVec::new(),
@@ -409,6 +418,7 @@ impl State {
             stored_locations: LocationSet::new(),
             unsync_mut_at: VersionVec::new(),
             unsync_mut_locations: LocationSet::new(),
+            with_mut_called: false,
             is_mutating: false,
             last_access: None,
             last_non_load_access: None,
@@ -571,11 +581,12 @@ impl State {
         let current = &threads.active().causality;
 
         if let Some(mut_at) = current.ahead(&self.unsync_mut_at) {
-            location::panic("Causality violation: Concurrent load and mut accesses.")
-                .location("created", self.created_location)
-                .thread("with_mut", mut_at, self.unsync_mut_locations[mut_at])
-                .thread("load", threads.active_id(), self.loaded_locations[threads])
-                .fire();
+            self.unsync_mut_violation(
+                mut_at,
+                "atomic load",
+                threads,
+                self.loaded_locations[threads],
+            );
         }
 
         self.loaded_at.join(current);
@@ -588,15 +599,12 @@ impl State {
         let current = &threads.active().causality;
 
         if let Some(mut_at) = current.ahead(&self.unsync_mut_at) {
-            location::panic("Causality violation: Concurrent `unsync_load` and mut accesses.")
-                .location("created", self.created_location)
-                .thread("with_mut", mut_at, self.unsync_mut_locations[mut_at])
-                .thread(
-                    "unsync_load",
-                    threads.active_id(),
-                    self.unsync_loaded_locations[threads],
-                )
-                .fire();
+            self.unsync_mut_violation(
+                mut_at,
+                "`unsync_load`",
+                threads,
+                self.unsync_loaded_locations[threads],
+            );
         }
 
         if let Some(stored) = current.ahead(&self.stored_at) {
@@ -621,15 +629,12 @@ impl State {
         let current = &threads.active().causality;
 
         if let Some(mut_at) = current.ahead(&self.unsync_mut_at) {
-            location::panic("Causality violation: Concurrent atomic store and mut accesses.")
-                .location("created", self.created_location)
-                .thread("with_mut", mut_at, self.unsync_mut_locations[mut_at])
-                .thread(
-                    "atomic store",
-                    threads.active_id(),
-                    self.stored_locations[threads],
-                )
-                .fire();
+            self.unsync_mut_violation(
+                mut_at,
+                "atomic store",
+                threads,
+                self.stored_locations[threads],
+            );
         }
 
         if let Some(loaded) = current.ahead(&self.unsync_loaded_at) {
@@ -696,6 +701,9 @@ impl State {
         }
 
         if let Some(mut_at) = current.ahead(&self.unsync_mut_at) {
+            if !self.with_mut_called {
+                self.creation_violation("`with_mut`", threads, self.unsync_mut_locations[threads]);
+            }
             location::panic("Causality violation: Concurrent unsync mut accesses.")
                 .location("created", self.created_location)
                 .thread("with_mut one", mut_at, self.unsync_mut_locations[mut_at])
@@ -708,6 +716,46 @@ impl State {
         }
 
         self.unsync_mut_at.join(current);
+    }
+
+    /// Reports an `access` by the active thread that does not happen-after
+    /// the most recent unsynchronized mutable access to the cell: either its
+    /// creation or a `with_mut` call.
+    fn unsync_mut_violation(
+        &self,
+        mut_at: usize,
+        access: &str,
+        threads: &thread::Set,
+        location: Location,
+    ) -> ! {
+        if !self.with_mut_called {
+            self.creation_violation(access, threads, location);
+        }
+
+        location::panic(format!(
+            "Causality violation: Concurrent {} and mut accesses.",
+            access
+        ))
+        .location("created", self.created_location)
+        .thread("with_mut", mut_at, self.unsync_mut_locations[mut_at])
+        .thread(access, threads.active_id(), location)
+        .fire();
+    }
+
+    /// Reports an `access` by the active thread that does not happen-after
+    /// the creation of the cell.
+    fn creation_violation(&self, access: &str, threads: &thread::Set, location: Location) -> ! {
+        location::panic(format!(
+            "Causality violation: {} does not happen-after the atomic's creation.\n\n\
+             The thread that created the atomic did not synchronize with the thread \
+             accessing it. This usually means a pointer or reference to the atomic \
+             was shared through a `Relaxed` operation; publish it with `Release` \
+             and read it with `Acquire`.",
+            access
+        ))
+        .thread("created", self.created_by, self.created_location)
+        .thread(access, threads.active_id(), location)
+        .fire();
     }
 
     /// Find all stores that could be returned by an atomic load.
