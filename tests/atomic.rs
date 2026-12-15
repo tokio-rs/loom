@@ -139,3 +139,46 @@ fn update_atomic() {
         assert_eq!(2, a1.load(Relaxed));
     });
 }
+
+/// Shares a freshly created atomic with another thread through a `Relaxed`
+/// store, so the other thread's access does not happen-after the creation.
+fn access_atomic_published_relaxed(access: fn(&AtomicUsize)) {
+    use loom::sync::atomic::AtomicPtr;
+
+    loom::model(move || {
+        let slot = Arc::new(AtomicPtr::new(std::ptr::null_mut()));
+        let slot2 = slot.clone();
+
+        let th = thread::spawn(move || {
+            let atomic = Box::into_raw(Box::new(AtomicUsize::new(0)));
+            slot2.store(atomic, Relaxed);
+        });
+
+        let atomic = slot.load(Relaxed);
+        if !atomic.is_null() {
+            access(unsafe { &*atomic });
+        }
+
+        th.join().unwrap();
+        let atomic = slot.load(Relaxed);
+        drop(unsafe { Box::from_raw(atomic) });
+    });
+}
+
+// https://github.com/tokio-rs/loom/issues/260
+#[test]
+#[should_panic(expected = "atomic load does not happen-after the atomic's creation")]
+fn load_not_synchronized_with_creation() {
+    access_atomic_published_relaxed(|a| {
+        a.load(Relaxed);
+    });
+}
+
+// https://github.com/tokio-rs/loom/issues/260
+#[test]
+#[should_panic(expected = "atomic load does not happen-after the atomic's creation")]
+fn rmw_not_synchronized_with_creation() {
+    access_atomic_published_relaxed(|a| {
+        a.fetch_add(1, Relaxed);
+    });
+}
