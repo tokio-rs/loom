@@ -243,6 +243,14 @@ impl Path {
         execution_id: execution::Id,
         seed: impl ExactSizeIterator<Item = Thread>,
     ) -> Option<thread::Id> {
+        assert!(seed.len() <= MAX_THREADS, "[loom internal bug]");
+
+        // The state of this execution's threads.
+        let mut current = [Thread::Disabled; MAX_THREADS];
+        for (slot, th) in current.iter_mut().zip(seed) {
+            *slot = th;
+        }
+
         if self.is_traversed() {
             assert_path_len!(self.branches);
 
@@ -264,12 +272,10 @@ impl Path {
             // Get a reference to the branch in the object store.
             let schedule = schedule_ref.get_mut(&mut self.branches);
 
-            assert!(seed.len() <= MAX_THREADS, "[loom internal bug]");
-
             // Currently active thread
             let mut active = None;
 
-            for (i, v) in seed.enumerate() {
+            for (i, &v) in current.iter().enumerate() {
                 // Initialize thread states
                 schedule.threads[i] = v;
 
@@ -325,12 +331,23 @@ impl Path {
 
         self.pos += 1;
 
-        schedule
-            .threads
-            .iter()
-            .enumerate()
-            .find(|&(_, th)| th.is_active())
-            .map(|(i, _)| thread::Id::new(execution_id, i))
+        let active = schedule.threads.iter().position(|th| th.is_active());
+
+        // A path that came from somewhere else, such as a checkpoint file
+        // written by another model, can schedule a thread that this execution
+        // doesn't have or that can't run: running it would index past the
+        // threads or never finish.
+        if let Some(i) = active {
+            assert!(
+                current[i] != Thread::Disabled,
+                "Reached unexpected exploration state: the path schedules thread {} \
+                 when it cannot run. Is the model fully deterministic, and was the \
+                 checkpoint file (LOOM_CHECKPOINT_FILE), if any, written by this model?",
+                i,
+            );
+        }
+
+        active.map(|i| thread::Id::new(execution_id, i))
     }
 
     pub(super) fn backtrack(&mut self, mut point: usize, thread_id: thread::Id) {
