@@ -14,6 +14,26 @@ pub(crate) struct Scheduler {
 
 type Thread = Generator<'static, Option<Box<dyn FnOnce()>>, ()>;
 
+/// The generators that run the threads of an execution.
+struct Generators(Vec<Thread>);
+
+impl Drop for Generators {
+    fn drop(&mut self) {
+        // Dropping a suspended generator unwinds its stack, which runs the
+        // destructors of the values the thread still holds. When the execution
+        // panicked, the Loom state is not accessible anymore, so a destructor
+        // that needs it would panic too and abort the process. Leak those
+        // generators instead.
+        if std::thread::panicking() {
+            for generator in self.0.drain(..) {
+                if !generator.is_done() {
+                    mem::forget(generator);
+                }
+            }
+        }
+    }
+}
+
 scoped_thread_local! {
     static STATE: RefCell<State<'_>>
 }
@@ -79,13 +99,14 @@ impl Scheduler {
     where
         F: FnOnce() + Send + 'static,
     {
-        let mut threads = Vec::new();
+        let mut generators = Generators(Vec::new());
+        let threads = &mut generators.0;
         threads.push(spawn_thread(Box::new(f), None));
         threads[0].resume();
 
         loop {
             if execution.threads.is_complete() {
-                for thread in &mut threads {
+                for thread in threads.iter_mut() {
                     thread.resume();
                     assert!(thread.is_done());
                 }
