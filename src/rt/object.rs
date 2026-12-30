@@ -208,10 +208,10 @@ impl<T> Store<T> {
 }
 
 impl Store {
-    pub(super) fn last_dependent_access(&self, operation: Operation) -> Option<&Access> {
+    pub(super) fn last_dependent_accesses(&self, operation: Operation) -> &[Access] {
         match &self.entries[operation.obj.index] {
             Entry::Arc(entry) => entry.last_dependent_access(operation.action.into()),
-            Entry::Atomic(entry) => entry.last_dependent_access(operation.action.into()),
+            Entry::Atomic(entry) => return entry.last_dependent_accesses(operation.action.into()),
             Entry::Mutex(entry) => entry.last_dependent_access(),
             Entry::Condvar(entry) => entry.last_dependent_access(),
             Entry::Notify(entry) => entry.last_dependent_access(),
@@ -222,6 +222,7 @@ impl Store {
                 obj, operation.obj
             ),
         }
+        .map_or(&[], std::slice::from_ref)
     }
 
     pub(super) fn set_last_access(

@@ -91,3 +91,24 @@ fn check_ordering_invalid_2() {
         }
     });
 }
+
+#[test]
+#[should_panic(expected = "stale payload")]
+fn load_before_compare_exchange_preserves_stale_read() {
+    loom::model(|| {
+        let pair = Arc::new((AtomicUsize::new(0), AtomicUsize::new(0)));
+        let writer = pair.clone();
+        let task = thread::spawn(move || {
+            let (state, payload) = &*writer;
+            state.load(Relaxed);
+            state.compare_exchange(0, 1, Relaxed, Relaxed).unwrap();
+            payload.store(42, Relaxed);
+            state.store(2, Relaxed);
+        });
+
+        if pair.0.load(Acquire) == 2 {
+            assert_eq!(pair.1.load(Relaxed), 42, "stale payload");
+        }
+        task.join().unwrap();
+    });
+}
