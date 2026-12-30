@@ -145,7 +145,7 @@ impl Execution {
                 None => continue,
             };
 
-            if let Some(access) = self.objects.last_dependent_access(operation) {
+            for access in self.objects.last_dependent_accesses(operation) {
                 if access.happens_before(&th.dpor_vv) {
                     // The previous access happened before this access, thus
                     // there is no race.
@@ -229,7 +229,7 @@ impl Execution {
             let threads = &mut self.threads;
             let th_id = threads.active_id();
 
-            if let Some(access) = self.objects.last_dependent_access(operation) {
+            for access in self.objects.last_dependent_accesses(operation) {
                 threads.active_mut().dpor_vv.join(access.version());
             }
 

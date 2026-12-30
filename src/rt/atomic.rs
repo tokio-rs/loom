@@ -110,9 +110,8 @@ pub(super) struct State {
     /// access to the cell.
     is_mutating: bool,
 
-    /// Last time the atomic was accessed. This tracks the dependent access for
-    /// the DPOR algorithm.
-    last_access: Option<Access>,
+    /// Concurrent loads since the last store or RMW, for DPOR.
+    loads: Vec<Access>,
 
     /// Last time the atomic was accessed for a store or rmw operation.
     last_non_load_access: Option<Access>,
@@ -410,7 +409,7 @@ impl State {
             unsync_mut_at: VersionVec::new(),
             unsync_mut_locations: LocationSet::new(),
             is_mutating: false,
-            last_access: None,
+            loads: Vec::new(),
             last_non_load_access: None,
             stores: Default::default(),
             cnt: 0,
@@ -824,23 +823,25 @@ impl State {
         one.iter_mut().chain(two.iter_mut())
     }
 
-    /// Returns the last dependent access
-    pub(super) fn last_dependent_access(&self, action: Action) -> Option<&Access> {
-        match action {
-            Action::Load => self.last_non_load_access.as_ref(),
-            _ => self.last_access.as_ref(),
+    pub(super) fn last_dependent_accesses(&self, action: Action) -> &[Access] {
+        if !matches!(action, Action::Load) && !self.loads.is_empty() {
+            return &self.loads;
         }
+        self.last_non_load_access
+            .as_ref()
+            .map_or(&[], std::slice::from_ref)
     }
 
-    /// Sets the last dependent access
     pub(super) fn set_last_access(&mut self, action: Action, path_id: usize, version: &VersionVec) {
-        // Always set `last_access`
-        Access::set_or_create(&mut self.last_access, path_id, version);
-
         match action {
-            Action::Load => {}
+            Action::Load => {
+                // Loads do not conflict with one another. Keep every unordered
+                // reader so a later write can backtrack past each of them.
+                self.loads.retain(|access| !access.happens_before(version));
+                self.loads.push(Access::new(path_id, version));
+            }
             _ => {
-                // Stores / RMWs
+                self.loads.clear();
                 Access::set_or_create(&mut self.last_non_load_access, path_id, version);
             }
         }
