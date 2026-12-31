@@ -139,3 +139,46 @@ fn update_atomic() {
         assert_eq!(2, a1.load(Relaxed));
     });
 }
+
+#[test]
+fn unsync_load_then_release_then_successful_cas() {
+    loom::model(|| {
+        let owned = Arc::new(loom::sync::atomic::AtomicBool::new(false));
+        let threads: Vec<_> = (0..2)
+            .map(|_| {
+                let owned = owned.clone();
+                thread::spawn(move || {
+                    if owned.compare_exchange(false, true, Acquire, Relaxed).is_ok() {
+                        let _ = unsafe { owned.unsync_load() };
+                        owned.store(false, Release);
+                    }
+                })
+            })
+            .collect();
+        for th in threads {
+            th.join().unwrap();
+        }
+    });
+}
+
+#[test]
+#[should_panic(expected = "Causality violation")]
+fn unsync_load_then_relaxed_store_then_cas_panics() {
+    loom::model(|| {
+        let owned = Arc::new(loom::sync::atomic::AtomicBool::new(false));
+        let threads: Vec<_> = (0..2)
+            .map(|_| {
+                let owned = owned.clone();
+                thread::spawn(move || {
+                    if owned.compare_exchange(false, true, Acquire, Relaxed).is_ok() {
+                        let _ = unsafe { owned.unsync_load() };
+                        owned.store(false, Relaxed);
+                    }
+                })
+            })
+            .collect();
+        for th in threads {
+            th.join().unwrap();
+        }
+    });
+}
