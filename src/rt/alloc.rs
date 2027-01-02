@@ -74,6 +74,11 @@ impl Drop for Allocation {
 
             trace!(state = ?self.state, drop.location = %location, "Allocation::drop");
 
+            assert!(
+                !state.is_dropped,
+                "Allocation dropped twice: {:?}",
+                self.state
+            );
             state.is_dropped = true;
         });
     }
@@ -92,4 +97,18 @@ impl State {
             }
         }
     }
+}
+
+#[test]
+#[should_panic(expected = "Allocation dropped twice")]
+fn repeated_drop_is_detected() {
+    crate::model(|| {
+        let allocation = Allocation::new(location!());
+        // Model two owners of the same tracking record without freeing real memory twice.
+        let duplicate = Allocation {
+            state: allocation.state,
+        };
+        drop(allocation);
+        drop(duplicate);
+    });
 }
